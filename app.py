@@ -41,7 +41,7 @@ def get_municipios(uf_id):
         return {}
 
 # --- Função Principal de Análise ---
-@st.cache_data(show_spinner=False) # Cache para não reprocessar a cada interação
+@st.cache_resource(show_spinner=False) # Cache para não reprocessar a cada interação
 def gerar_analise(cod_ibge):
     anos = [2019, 2020, 2021, 2022, 2023, 2024]
     
@@ -150,7 +150,7 @@ if estados:
                 cod_ibge = municipios[municipio_nome]
                 st.info(f"Gerando análise para **{municipio_nome}** (Código IBGE: {cod_ibge}). Aguarde...")
                 
-                with st.spinner('Extraindo dados e gerando gráficos...'):
+                with st.ner('Extraindo dados e gerando gráficos...'):
                     fig, erro = gerar_analise(cod_ibge)
                 
                 if erro:
