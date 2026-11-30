@@ -150,7 +150,7 @@ if estados:
                 cod_ibge = municipios[municipio_nome]
                 st.info(f"Gerando análise para **{municipio_nome}** (Código IBGE: {cod_ibge}). Aguarde...")
                 
-                with st.ner('Extraindo dados e gerando gráficos...'):
+                with st.spinner('Extraindo dados e gerando gráficos...'):
                     fig, erro = gerar_analise(cod_ibge)
                 
                 if erro:
