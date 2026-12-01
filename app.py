@@ -48,6 +48,8 @@ def gerar_analise(cod_ibge):
     try:
         # Extração de Dados
         rgf = get_fiscal(year=anos, period=[1, 2, 3], cod=cod_ibge)
+        # Dentro de gerar_analise, após ter o DataFrame 'rgf':
+        indicador_dc = calcular_indicador_endividamento(rgf)
         rgf = rgf[~rgf['conta'].str.contains('TOTAL|SALDO', regex=True, na=False)]
         rreo = get_budget(year=anos, period=[1, 2, 3, 4, 5, 6], cod=cod_ibge)
         dca = get_annual_acc(year=anos, cod=cod_ibge)
@@ -139,7 +141,94 @@ def gerar_analise(cod_ibge):
 
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
     
-    return fig, None
+    return fig, None, indicador_dc
+
+def calcular_indicador_endividamento(rgf):
+    """
+    Calcula o Indicador I de Endividamento (CAPAG):
+    DC = (Dívida Consolidada Bruta / RCL) * 100
+    Fonte: RGF Anexo 02, 3º quadrimestre.
+    """
+    # Filtrar o RGF do 3º quadrimestre (periodo == 3)
+    rgf_3q = rgf[rgf['periodo'] == 3].copy()
+
+    # --- 1. Extrair a Dívida Consolidada Bruta (DC) ---
+    # A conta totalizadora no Anexo 02 é "Dívida Consolidada" (sem "Líquida").
+    # Usamos startswith no cod_conta para evitar duplicação de subcontas.
+    divida_bruta = rgf_3q[
+        (rgf_3q['anexo'].str.contains('Anexo 02', na=False)) &
+        (rgf_3q['cod_conta'].str.startswith('P2.0.0.0.0', na=False))  # Código da DC
+    ]
+    
+    # --- 2. Extrair a Receita Corrente Líquida (RCL) ---
+    # A conta da RCL no Anexo 02 é "Receita Corrente Líquida".
+    rcl = rgf_3q[
+        (rgf_3q['anexo'].str.contains('Anexo 02', na=False)) &
+        (rgf_3q['conta'].str.fullmatch('Receita Corrente Líquida', case=True, na=False))
+    ]
+
+    # Agrupar por exercício
+    dc_agg = divida_bruta.groupby('exercicio')['valor'].sum()
+    rcl_agg = rcl.groupby('exercicio')['valor'].sum()
+
+    # Calcular o percentual (evitar divisão por zero)
+    indicador = (dc_agg / rcl_agg * 100).dropna()
+
+    return indicador
+
+
+def classificar_capag_endividamento(valor):
+    """Retorna a nota (A, B ou C) conforme a faixa da CAPAG."""
+    if valor < 60:
+        return 'A'
+    elif valor <= 100:
+        return 'B'
+    else:
+        return 'C'
+
+
+def plotar_indicador_endividamento(indicador):
+    """Gera o gráfico de barras do Indicador I com as faixas da CAPAG."""
+    if indicador.empty:
+        st.warning("Dados de Dívida Consolidada ou RCL não encontrados para o período.")
+        return
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+    
+    # Definir cores com base na classificação de cada ano
+    cores = []
+    for valor in indicador.values:
+        nota = classificar_capag_endividamento(valor)
+        if nota == 'A':
+            cores.append('#28a745')  # Verde
+        elif nota == 'B':
+            cores.append('#ffc107')  # Amarelo
+        else:
+            cores.append('#dc3545')  # Vermelho
+
+    barras = ax.bar(indicador.index.astype(str), indicador.values, color=cores, edgecolor='black')
+
+    # Adicionar linhas de limite da CAPAG
+    ax.axhline(y=60, color='orange', linestyle='--', linewidth=1.5, label='Limite A/B (60%)')
+    ax.axhline(y=100, color='red', linestyle='--', linewidth=1.5, label='Limite B/C (100%)')
+
+    # Adicionar rótulos de valor e nota acima das barras
+    for barra, valor in zip(barras, indicador.values):
+        nota = classificar_capag_endividamento(valor)
+        ax.text(barra.get_x() + barra.get_width()/2, barra.get_height() + 2,
+                f'{valor:.1f}% ({nota})', ha='center', va='bottom', fontsize=9, fontweight='bold')
+
+    ax.set_title('Indicador I - Endividamento (CAPAG)\nDívida Consolidada Bruta / RCL', fontsize=12)
+    ax.set_ylabel('Percentual (%)')
+    ax.set_xlabel('Exercício')
+    ax.legend(loc='upper right')
+    ax.grid(True, axis='y', linestyle='--', alpha=0.7)
+    
+    # Definir limite superior do eixo Y para dar margem
+    ax.set_ylim(0, max(indicador.max() * 1.3, 120))
+    
+    plt.tight_layout()
+    st.pyplot(fig)
 
 # --- Interface do Usuário (Streamlit) ---
 import streamlit.components.v1 as components # Importação necessária para o ajuste de foco
@@ -192,6 +281,15 @@ if estados:
                     status_container.success(f"✅ Análise concluída para **{municipio_nome}**!")
                     
                     st.pyplot(fig)
+                # Após st.pyplot(fig) dos gráficos anteriores:
+                if 'indicador_dc' in locals() and not indicador_dc.empty:
+                    st.subheader("📈 Indicador I - Endividamento (CAPAG)")
+                    plotar_indicador_endividamento(indicador_dc)
+                    st.caption("""
+                    **Metodologia CAPAG:** Relação entre a Dívida Consolidada Bruta e a Receita Corrente Líquida (RGF Anexo 02, 3º quadrimestre).
+                    **Classificação:** A (verde) para DC < 60%; B (amarelo) para 60% ≤ DC ≤ 100%; C (vermelho) para DC > 100%.
+                    """)
+                    
                     st.caption("""
                     **Sobre os indicadores:**
                     *   **Receitas vs Despesas:** Compara a arrecadação com as despesas pagas (execução orçamentária).
