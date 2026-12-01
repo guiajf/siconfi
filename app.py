@@ -44,36 +44,36 @@ def get_municipios(uf_id):
 # --- Funções de Cálculo CAPAG ---
 def calcular_indicador_endividamento(rgf):
     """
-    Calcula o Indicador I de Endividamento (CAPAG) com base na estrutura real do SICONFI.
+    Calcula o Indicador I de Endividamento (CAPAG) filtrando pela coluna 'conta'.
     Fonte: RGF Anexo 02, 3º quadrimestre.
     """
     # Filtra o RGF do 3º quadrimestre
     rgf_3q = rgf[rgf['periodo'] == 3].copy()
 
     # --- 1. Extrair a Dívida Consolidada Bruta (DC) ---
-    # O diagnóstico mostrou que o cod_conta é 'DividaConsolidada' e a conta é 'DÍVIDA CONSOLIDADA - DC (I)'
+    # Usamos a descrição exata revelada no diagnóstico: 'DÍVIDA CONSOLIDADA - DC (I)'
+    # Excluímos a versão Líquida para garantir que pegamos a Bruta.
     divida_bruta = rgf_3q[
-        (rgf_3q['anexo'].str.contains('Anexo 02', na=False)) &
-        (rgf_3q['cod_conta'] == 'DividaConsolidada')
+        (rgf_3q['anexo'].str.contains('Anexo 02', na=False, case=False)) &
+        (rgf_3q['conta'].str.contains('DÍVIDA CONSOLIDADA', case=False, na=False)) &
+        (~rgf_3q['conta'].str.contains('LÍQUIDA', case=False, na=False))
     ]
     
     # --- 2. Extrair a Receita Corrente Líquida (RCL) ---
-    # A CAPAG usa a RCL (IV) ou a RCL Ajustada para Endividamento.
-    # Vamos buscar a conta exata 'RECEITA CORRENTE LÍQUIDA - RCL (IV)' no Anexo 02 ou 06.
+    # A CAPAG usa a 'RECEITA CORRENTE LÍQUIDA - RCL' ou a versão Ajustada para Endividamento.
     rcl = rgf_3q[
-        (rgf_3q['anexo'].str.contains('Anexo 0[26]', regex=True, na=False)) &
-        (rgf_3q['conta'].str.contains('RECEITA CORRENTE LÍQUIDA - RCL', case=False, na=False))
+        (rgf_3q['anexo'].str.contains('Anexo 0[26]', regex=True, na=False, case=False)) &
+        (rgf_3q['conta'].str.contains('RECEITA CORRENTE LÍQUIDA', case=False, na=False)) &
+        (~rgf_3q['conta'].str.contains('DESPESA COM PESSOAL', case=False, na=False))
     ]
+    
+    # Se houver múltiplas linhas de RCL, priorizamos a que tem "- RCL" no nome
+    if not rcl.empty:
+        rcl_prioritaria = rcl[rcl['conta'].str.contains('- RCL', case=False, na=False)]
+        if not rcl_prioritaria.empty:
+            rcl = rcl_prioritaria
 
-    # Se não encontrar a RCL (IV), tenta a versão ajustada para endividamento
-    if rcl.empty:
-        rcl = rgf_3q[
-            (rgf_3q['anexo'].str.contains('Anexo 0[26]', regex=True, na=False)) &
-            (rgf_3q['conta'].str.contains('RECEITA CORRENTE LÍQUIDA AJUSTADA PARA CÁLCULO DOS LIMITES DE ENDIVIDAMENTO', case=False, na=False))
-        ]
-
-    # Agrupar por exercício
-    # Usamos max() porque a DC e a RCL podem aparecer em mais de uma linha (ex: totalizações)
+    # Agrupar por exercício usando max() para pegar o valor totalizador
     dc_agg = divida_bruta.groupby('exercicio')['valor'].max()
     rcl_agg = rcl.groupby('exercicio')['valor'].max()
 
@@ -84,7 +84,7 @@ def calcular_indicador_endividamento(rgf):
     else:
         # Retorna série vazia se não encontrar os dados
         return pd.Series(dtype=float)
-
+        
 def classificar_capag_endividamento(valor):
     """Retorna a nota (A, B ou C) conforme a faixa da CAPAG."""
     if valor < 60:
