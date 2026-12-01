@@ -119,12 +119,23 @@ def gerar_analise(cod_ibge):
     else: ax.text(0.5, 0.5, 'Dados indisponíveis', ha='center', va='center')
 
     ax = axes[1, 1]
-    ativo_total = dca[dca['conta'].str.contains('Ativo', case=False, na=False)]
-    ativo_agg = ativo_total.groupby('exercicio')['valor'].sum()
-    if not ativo_agg.empty:
+    
+    # Filtro exato pelo código da conta totalizadora do Ativo
+    # Isso garante que pegaremos apenas o 'Ativo' nível 1, sem somar suas ramificações.
+    ativo_total = dca[dca['cod_conta'].str.startswith('P1.0.0.0.0', na=False)]
+    
+    # Verifica se encontrou os dados para não quebrar o app
+    if not ativo_total.empty:
+        # Como é uma conta totalizadora, pegamos o valor exato (ou somamos, caso haja duplicatas do mesmo dia)
+        ativo_agg = ativo_total.groupby('exercicio')['valor'].sum()
+        
         ax.bar(ativo_agg.index.astype(str), ativo_agg.values / 1e6, color='teal')
         ax.set_title('Ativo Total (R$ Milhões)')
-    else: ax.text(0.5, 0.5, 'Dados indisponíveis', ha='center', va='center')
+        ax.set_ylabel('R$ Milhões')
+        ax.grid(True, axis='y', linestyle='--', alpha=0.6)
+    else:
+        ax.text(0.5, 0.5, 'Dados indisponíveis', ha='center', va='center')
+        ax.set_title('Ativo Total')
 
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
     
