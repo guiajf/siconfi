@@ -54,7 +54,7 @@ def gerar_analise(cod_ibge):
         rreo = get_budget(year=anos, period=[1, 2, 3, 4, 5, 6], cod=cod_ibge)
         dca = get_annual_acc(year=anos, cod=cod_ibge)
     except Exception as e:
-        return None, f"Erro na extração de dados do SICONFI: {e}"
+        return None, f"Erro na extração de dados do SICONFI: {e}", None
 
     # --- Cálculos dos Indicadores ---
     
@@ -271,18 +271,20 @@ if estados:
                     width=0
                 )
                 
+                # ... (código anterior da interface) ...
+
                 with st.spinner('Extraindo dados e gerando gráficos...'):
-                    fig, erro = gerar_analise(cod_ibge)
+                    fig, erro, indicador_dc = gerar_analise(cod_ibge)  # <-- Correção 1
                 
                 if erro:
-                    status_container.error(erro) # Substitui a mensagem de "Aguarde" pelo erro
+                    status_container.error(erro)
                 elif fig:
-                    # Substitui a mensagem de "Aguarde" pela mensagem de sucesso
                     status_container.success(f"✅ Análise concluída para **{municipio_nome}**!")
                     
                     st.pyplot(fig)
-                # Após st.pyplot(fig) dos gráficos anteriores:
-                if 'indicador_dc' in locals() and not indicador_dc.empty:
+                
+                # Exibir o gráfico do Indicador I (CAPAG) separadamente
+                if indicador_dc is not None and not indicador_dc.empty:  # <-- Correção 2
                     st.subheader("📈 Indicador I - Endividamento (CAPAG)")
                     plotar_indicador_endividamento(indicador_dc)
                     st.caption("""
@@ -297,5 +299,5 @@ if estados:
                     *   **Liquidez Corrente:** Capacidade de pagar dívidas de curto prazo (Ativo Circulante / Passivo Circulante). Valores acima de 1 indicam solvência.
                     *   **Ativo Total:** Posição patrimonial total do município ao final de cada exercício.
                     """)
-else:
-    st.error("Não foi possível carregar a lista de estados. Verifique sua conexão ou tente novamente mais tarde.")
+        else:
+            st.error("Não foi possível carregar a lista de estados. Verifique sua conexão ou tente novamente mais tarde.")
