@@ -43,25 +43,47 @@ def get_municipios(uf_id):
 
 # --- Funções de Cálculo CAPAG ---
 def calcular_indicador_endividamento(rgf):
-    """Calcula o Indicador I de Endividamento (CAPAG): DC = (Dívida Consolidada Bruta / RCL) * 100"""
+    """
+    Calcula o Indicador I de Endividamento (CAPAG) com base na estrutura real do SICONFI.
+    Fonte: RGF Anexo 02, 3º quadrimestre.
+    """
+    # Filtra o RGF do 3º quadrimestre
     rgf_3q = rgf[rgf['periodo'] == 3].copy()
-    
-    # Dívida Consolidada Bruta
+
+    # --- 1. Extrair a Dívida Consolidada Bruta (DC) ---
+    # O diagnóstico mostrou que o cod_conta é 'DividaConsolidada' e a conta é 'DÍVIDA CONSOLIDADA - DC (I)'
     divida_bruta = rgf_3q[
         (rgf_3q['anexo'].str.contains('Anexo 02', na=False)) &
-        (rgf_3q['cod_conta'].str.startswith('P2.0.0.0.0', na=False))
+        (rgf_3q['cod_conta'] == 'DividaConsolidada')
     ]
     
-    # Receita Corrente Líquida
+    # --- 2. Extrair a Receita Corrente Líquida (RCL) ---
+    # A CAPAG usa a RCL (IV) ou a RCL Ajustada para Endividamento.
+    # Vamos buscar a conta exata 'RECEITA CORRENTE LÍQUIDA - RCL (IV)' no Anexo 02 ou 06.
     rcl = rgf_3q[
-        (rgf_3q['anexo'].str.contains('Anexo 02', na=False)) &
-        (rgf_3q['conta'].str.fullmatch('Receita Corrente Líquida', case=True, na=False))
+        (rgf_3q['anexo'].str.contains('Anexo 0[26]', regex=True, na=False)) &
+        (rgf_3q['conta'].str.contains('RECEITA CORRENTE LÍQUIDA - RCL', case=False, na=False))
     ]
 
-    dc_agg = divida_bruta.groupby('exercicio')['valor'].sum()
-    rcl_agg = rcl.groupby('exercicio')['valor'].sum()
-    
-    return (dc_agg / rcl_agg * 100).dropna()
+    # Se não encontrar a RCL (IV), tenta a versão ajustada para endividamento
+    if rcl.empty:
+        rcl = rgf_3q[
+            (rgf_3q['anexo'].str.contains('Anexo 0[26]', regex=True, na=False)) &
+            (rgf_3q['conta'].str.contains('RECEITA CORRENTE LÍQUIDA AJUSTADA PARA CÁLCULO DOS LIMITES DE ENDIVIDAMENTO', case=False, na=False))
+        ]
+
+    # Agrupar por exercício
+    # Usamos max() porque a DC e a RCL podem aparecer em mais de uma linha (ex: totalizações)
+    dc_agg = divida_bruta.groupby('exercicio')['valor'].max()
+    rcl_agg = rcl.groupby('exercicio')['valor'].max()
+
+    # Calcular o percentual
+    if not dc_agg.empty and not rcl_agg.empty:
+        indicador = (dc_agg / rcl_agg * 100).dropna()
+        return indicador
+    else:
+        # Retorna série vazia se não encontrar os dados
+        return pd.Series(dtype=float)
 
 def classificar_capag_endividamento(valor):
     """Retorna a nota (A, B ou C) conforme a faixa da CAPAG."""
@@ -251,6 +273,8 @@ if estados:
                     **Metodologia CAPAG:** Relação entre a Dívida Consolidada Bruta e a Receita Corrente Líquida (RGF Anexo 02, 3º quadrimestre).
                     **Classificação:** A (verde) para DC < 60%; B (amarelo) para 60% ≤ DC ≤ 100%; C (vermelho) para DC > 100%.
                     """)
+                else:
+                    st.warning("⚠️ Não foi possível calcular o Indicador CAPAG para este município. Verifique se os dados de Dívida Consolidada e RCL estão preenchidos no SICONFI para os anos selecionados.")
                 
                 # Legenda geral
                 if fig or (indicador_dc is not None and not indicador_dc.empty):
