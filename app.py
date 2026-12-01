@@ -142,6 +142,8 @@ def gerar_analise(cod_ibge):
     return fig, None
 
 # --- Interface do Usuário (Streamlit) ---
+import streamlit.components.v1 as components # Importação necessária para o ajuste de foco
+
 st.title("📊 Análise Fiscal de Municípios (SICONFI)")
 st.markdown("Selecione o Estado e o Município para visualizar os indicadores fiscais calculados a partir dos dados do SICONFI.")
 
@@ -159,14 +161,36 @@ if estados:
             
             if municipio_nome:
                 cod_ibge = municipios[municipio_nome]
-                st.info(f"Gerando análise para **{municipio_nome}** (Código IBGE: {cod_ibge}). Aguarde...")
+                
+                # Cria um espaço reservado para a mensagem de status
+                status_container = st.empty()
+                status_container.info(f"Gerando análise para **{municipio_nome}** (Código IBGE: {cod_ibge}). Aguarde...")
+                
+                # JS para retirar o foco do selectbox (simula o TAB)
+                components.html(
+                    """
+                    <script>
+                    // Remove o foco do elemento ativo (o selectbox)
+                    if (document.activeElement) {
+                        document.activeElement.blur();
+                    }
+                    // Rola a tela para baixo suavemente para mostrar o gráfico
+                    window.parent.scrollTo({ top: 400, behavior: 'smooth' });
+                    </script>
+                    """,
+                    height=0,
+                    width=0
+                )
                 
                 with st.spinner('Extraindo dados e gerando gráficos...'):
                     fig, erro = gerar_analise(cod_ibge)
                 
                 if erro:
-                    st.error(erro)
+                    status_container.error(erro) # Substitui a mensagem de "Aguarde" pelo erro
                 elif fig:
+                    # Substitui a mensagem de "Aguarde" pela mensagem de sucesso
+                    status_container.success(f"✅ Análise concluída para **{municipio_nome}**!")
+                    
                     st.pyplot(fig)
                     st.caption("""
                     **Sobre os indicadores:**
