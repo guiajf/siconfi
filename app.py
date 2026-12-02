@@ -9,6 +9,7 @@ import seaborn as sns
 import requests
 import warnings
 import streamlit.components.v1 as components
+from datetime import date
 warnings.filterwarnings('ignore')
 
 from siconfipy import get_fiscal, get_budget, get_annual_acc
@@ -42,6 +43,25 @@ def get_municipios(uf_id):
         st.error(f"Erro ao buscar municípios: {e}")
         return {}
 
+# --- Definição dinâmica dos anos de análise ---
+def calcular_anos_analise(ano_inicial=2019):
+    """
+    Retorna a lista de anos fiscais fechados a serem analisados.
+    Regra (Manual de Análise Fiscal 2026, seção 2.1):
+      - A análise usa relatórios publicados até 30/04 do ano corrente.
+      - O último ano fiscal fechado é o ano anterior ao corrente,
+        desde que a data atual seja >= 30/04. Caso contrário, recua um ano.
+    """
+    hoje = date.today()
+    ano_corrente = hoje.year
+    if (hoje.month, hoje.day) >= (4, 30):
+        ultimo_fechado = ano_corrente - 1
+    else:
+        ultimo_fechado = ano_corrente - 2
+    if ultimo_fechado < ano_inicial:
+        ultimo_fechado = ano_inicial
+    return list(range(ano_inicial, ultimo_fechado + 1))
+
 # --- Formatter para valores em R$ ---
 def format_brl(x, pos=None):
     if abs(x) >= 1e6:
@@ -62,7 +82,6 @@ def extrair_conta(rgf_base, regex_conta, regex_coluna=None):
         (rgf_base['coluna'].astype(str).str.contains(regex_coluna, case=False, na=False))
     ]
     if sel.empty:
-        # fallback: sem filtro de coluna
         sel = rgf_base[
             (rgf_base['conta'].astype(str).str.contains(regex_conta, case=False, na=False))
         ]
@@ -79,13 +98,11 @@ def calcular_indicador_endividamento(rgf):
     """
     rgf_3q = rgf[rgf['periodo'] == 3].copy()
 
-    # DC bruta: rótulo real 'DÍVIDA CONSOLIDADA - DC (I)'
     dc = rgf_3q[
         (rgf_3q['anexo'].astype(str).str.contains('Anexo 02', case=False, na=False)) &
         (rgf_3q['conta'].astype(str).str.fullmatch(
             r'DÍVIDA CONSOLIDADA\s*-\s*DC\s*\(I\)', case=False, na=False))
     ]
-    # Fallback: any DÍVIDA CONSOLIDADA que não seja LÍQUIDA
     if dc.empty:
         dc = rgf_3q[
             (rgf_3q['anexo'].astype(str).str.contains('Anexo 02', case=False, na=False)) &
@@ -94,13 +111,11 @@ def calcular_indicador_endividamento(rgf):
         ]
     dc_agg = dc.groupby('exercicio')['valor'].max()
 
-    # RCL: Anexo 06, conta 'Receita Corrente Líquida'
     rcl = rgf_3q[
         (rgf_3q['anexo'].astype(str).str.contains('Anexo 06', case=False, na=False)) &
         (rgf_3q['conta'].astype(str).str.fullmatch(
             r'Receita Corrente Líquida', case=False, na=False))
     ]
-    # Fallback: Anexo 02, 'RECEITA CORRENTE LÍQUIDA AJUSTADA...'
     if rcl.empty:
         rcl = rgf_3q[
             (rgf_3q['anexo'].astype(str).str.contains('Anexo 02', case=False, na=False)) &
@@ -109,7 +124,6 @@ def calcular_indicador_endividamento(rgf):
         ]
     rcl_agg = rcl.groupby('exercicio')['valor'].max()
 
-    # Alinhar
     anos = sorted(set(dc_agg.index) & set(rcl_agg.index))
     dc_agg = dc_agg.reindex(anos)
     rcl_agg = rcl_agg.reindex(anos)
@@ -127,7 +141,6 @@ def calcular_indicador_poupanca(rgf, rreo):
     """
     rgf_3q = rgf[rgf['periodo'] == 3].copy()
 
-    # RCL (Anexo 06)
     rcl = rgf_3q[
         (rgf_3q['anexo'].astype(str).str.contains('Anexo 06', case=False, na=False)) &
         (rgf_3q['conta'].astype(str).str.fullmatch(
@@ -135,7 +148,6 @@ def calcular_indicador_poupanca(rgf, rreo):
     ]
     rcl_agg = rcl.groupby('exercicio')['valor'].max()
 
-    # Receitas Correntes (RREO Anexo 01, linha total)
     rec_corr = rreo[
         (rreo['anexo'].astype(str).str.contains('Anexo 01', case=False, na=False)) &
         (rreo['coluna'].astype(str).str.contains('Até o Bimestre', case=False, na=False)) &
@@ -145,7 +157,6 @@ def calcular_indicador_poupanca(rgf, rreo):
     ]
     rec_corr_agg = rec_corr.groupby('exercicio')['valor'].max()
 
-    # Despesas Correntes (RREO Anexo 01, empenhadas)
     desp_corr = rreo[
         (rreo['anexo'].astype(str).str.contains('Anexo 01', case=False, na=False)) &
         (rreo['coluna'].astype(str).str.contains(
@@ -216,8 +227,12 @@ def plotar_indicador(indicador, titulo, nome_indicador, limite_ab, limite_bc):
 
 # --- Função Principal de Análise ---
 @st.cache_resource(show_spinner=False)
-def gerar_analise(cod_ibge):
-    anos = [2019, 2020, 2021, 2022, 2023, 2024]
+def gerar_analise(cod_ibge, anos):
+    """
+    Gera a análise fiscal para o código IBGE e a lista de anos fornecida.
+    `anos` deve ser uma tupla (hashable) para o cache funcionar corretamente.
+    """
+    anos = list(anos)
     try:
         rgf = get_fiscal(year=anos, period=[1, 2, 3], cod=cod_ibge)
         rreo = get_budget(year=anos, period=[1, 2, 3, 4, 5, 6], cod=cod_ibge)
@@ -230,7 +245,6 @@ def gerar_analise(cod_ibge):
     ind_poupanca = calcular_indicador_poupanca(rgf, rreo)
 
     # --- Gráfico base (2x2) ---
-    # Receitas totais (Anexo 01, não intra, linha I)
     receitas = rreo[
         (rreo['anexo'].astype(str).str.contains('Anexo 01', case=False, na=False)) &
         (rreo['coluna'].astype(str).str.contains('Até o Bimestre', case=False, na=False)) &
@@ -241,7 +255,6 @@ def gerar_analise(cod_ibge):
     ]
     rec_agg = receitas.groupby('exercicio')['valor'].max()
 
-    # Despesas totais (Anexo 01, não intra, linha VIII, empenhadas)
     despesas = rreo[
         (rreo['anexo'].astype(str).str.contains('Anexo 01', case=False, na=False)) &
         (rreo['coluna'].astype(str).str.contains(
@@ -253,12 +266,10 @@ def gerar_analise(cod_ibge):
     ]
     desp_agg = despesas.groupby('exercicio')['valor'].max()
 
-    # Alinhar índices
     anos_comuns = sorted(set(rec_agg.index) | set(desp_agg.index))
     rec_agg = rec_agg.reindex(anos_comuns, fill_value=0)
     desp_agg = desp_agg.reindex(anos_comuns, fill_value=0)
 
-    # DTP / RCL (Anexo 06)
     pessoal = rgf[
         (rgf['anexo'].astype(str).str.contains('Anexo 06', case=False, na=False)) &
         (rgf['coluna'].astype(str).str.contains('VALOR|Valor', case=False, na=False)) &
@@ -278,7 +289,6 @@ def gerar_analise(cod_ibge):
         rcl_pessoal.groupby('exercicio')['valor'].max() * 100
     ).dropna()
 
-    # Liquidez Corrente (DCA, cod_conta exato)
     ativo_circ = dca[dca['cod_conta'] == 'P1.1.0.0.0.00.00']
     passivo_circ = dca[dca['cod_conta'] == 'P2.1.0.0.0.00.00']
     liquidez = (
@@ -286,13 +296,17 @@ def gerar_analise(cod_ibge):
         passivo_circ.groupby('exercicio')['valor'].max()
     ).dropna()
 
-    # Ativo total (cod_conta exato)
     ativo_total = dca[dca['cod_conta'] == 'P1.0.0.0.0.00.00']
     ativo_agg = ativo_total.groupby('exercicio')['valor'].max()
 
     # --- Montagem da Figura Base (2x2) ---
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle(f'Análise Fiscal - Código IBGE: {cod_ibge}', fontsize=16)
+    periodo_str = f'{anos[0]}–{anos[-1]}'
+    fig.suptitle(
+        f'Análise Fiscal - Código IBGE: {cod_ibge}\n'
+        f'Período analisado: {periodo_str} (último ano fiscal fechado)',
+        fontsize=14
+    )
 
     # Receitas vs Despesas
     ax = axes[0, 0]
@@ -393,9 +407,26 @@ if estados:
             if municipio_nome:
                 cod_ibge = municipios[municipio_nome]
 
+                # --- Seletor de ano final ---
+                anos_disponiveis = calcular_anos_analise(ano_inicial=2019)
+                ano_final_escolhido = st.selectbox(
+                    "3. Ano final da análise:",
+                    options=anos_disponiveis,
+                    index=len(anos_disponiveis) - 1,
+                    help=(
+                        "O último ano fiscal fechado é o ano anterior ao corrente, "
+                        "desde que os relatórios já tenham sido publicados no Siconfi "
+                        "(prazo: 30/04). Você pode escolher um ano anterior para "
+                        "análises históricas."
+                    )
+                )
+                anos = list(range(2019, ano_final_escolhido + 1))
+                periodo_str = f'{anos[0]}–{anos[-1]}'
+
                 status_container = st.empty()
                 status_container.info(
-                    f"Gerando análise para **{municipio_nome}** (Código IBGE: {cod_ibge}). Aguarde..."
+                    f"Gerando análise para **{municipio_nome}** "
+                    f"(Código IBGE: {cod_ibge}) — período **{periodo_str}**. Aguarde..."
                 )
 
                 components.html(
@@ -409,12 +440,18 @@ if estados:
                 )
 
                 with st.spinner('Extraindo dados e gerando gráficos...'):
-                    fig, erro, ind_endividamento, ind_poupanca = gerar_analise(cod_ibge)
+                    # `tuple(anos)` é hashable — necessário para o cache_resource
+                    fig, erro, ind_endividamento, ind_poupanca = gerar_analise(
+                        cod_ibge, tuple(anos)
+                    )
 
                 if erro:
                     status_container.error(erro)
                 elif fig:
-                    status_container.success(f"✅ Análise concluída para **{municipio_nome}**!")
+                    status_container.success(
+                        f"✅ Análise concluída para **{municipio_nome}** "
+                        f"(período: **{periodo_str}**)!"
+                    )
                     st.pyplot(fig)
                     plt.close(fig)
 
@@ -425,7 +462,8 @@ if estados:
                 with col1:
                     fig_end = plotar_indicador(
                         ind_endividamento,
-                        "Indicador I - Endividamento\nDívida Consolidada Bruta / RCL",
+                        f"Indicador I - Endividamento\n"
+                        f"Dívida Consolidada Bruta / RCL ({periodo_str})",
                         "endividamento", 60, 100
                     )
                     if fig_end:
@@ -435,13 +473,15 @@ if estados:
                         st.info(
                             "ℹ️ **Dados indisponíveis:** O município ainda não enviou "
                             "as informações de Dívida Consolidada (RGF Anexo 02) "
-                            "para o período, ou o rótulo da conta não foi encontrado."
+                            f"para o período {periodo_str}, ou o rótulo da conta "
+                            "não foi encontrado."
                         )
 
                 with col2:
                     fig_poup = plotar_indicador(
                         ind_poupanca,
-                        "Indicador II - Poupança Corrente\n(Rec. Correntes − Desp. Correntes) / RCL",
+                        f"Indicador II - Poupança Corrente\n"
+                        f"(Rec. Correntes − Desp. Correntes) / RCL ({periodo_str})",
                         "poupanca", 15, 0
                     )
                     if fig_poup:
@@ -451,7 +491,7 @@ if estados:
                         st.info(
                             "ℹ️ **Dados indisponíveis:** O município ainda não enviou "
                             "as informações de Receitas/Despesas Correntes (RREO Anexo 01) "
-                            "para o período."
+                            f"para o período {periodo_str}."
                         )
 
                 st.caption("""
